@@ -716,7 +716,7 @@ llama_context::~llama_context() {
     }
 
     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
-    if (!model.no_alloc() && !opt_ctx) {
+    if (!model.no_alloc() && !opt_ctx && !sched_released) {
         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
             ggml_backend_t             backend = backend_ptrs[i];
             ggml_backend_buffer_type_t buft    = backend_buft[i];
@@ -1022,6 +1022,50 @@ void llama_context::sched_sync_family() {
     }
 }
 
+void llama_context::sched_release() {
+    if (!sched) {
+        return;
+    }
+
+    // the buffers are shared by the parent and its children: release all of them together
+    llama_context * root = sched_child ? ctx_parent : this;
+
+    std::vector<llama_context *> family = { root };
+    family.insert(family.end(), root->ctx_children.begin(), root->ctx_children.end());
+
+    for (llama_context * ctx : family) {
+        ctx->synchronize();
+    }
+
+    size_t released = 0;
+    for (ggml_backend_t backend : root->backend_ptrs) {
+        released += ggml_backend_sched_get_buffer_size(root->sched.get(), backend);
+    }
+
+    for (llama_context * ctx : family) {
+        // the scheduler itself stays: a new one would borrow the MoE cache layers again
+        ggml_backend_sched_release(ctx->sched.get());
+
+        ctx->gf_res_prev_active = nullptr;
+        ctx->gf_res_reserve->reset();
+        for (auto & res : ctx->gf_res_prev) {
+            res->reset();
+        }
+
+        // a new buffer can have the same address, so borrow_prepare cannot detect that the banks are lost
+        if (ctx->moe_cache) {
+            ctx->moe_cache->borrow_invalidate();
+        }
+
+        ctx->sched_need_reserve = true;
+        ctx->sched_released     = true;
+    }
+
+    if (released > 0) {
+        LLAMA_LOG_INFO("%s: released %.2f MiB of compute buffers\n", __func__, released / (1024.0 * 1024.0));
+    }
+}
+
 void llama_context::sched_reserve() {
     // the contexts that share the compute buffers must be done with them, before this context uses or grows them
     sched_sync_family();
@@ -1031,6 +1075,7 @@ void llama_context::sched_reserve() {
     }
 
     sched_need_reserve = false;
+    sched_released     = false;
 
     LLAMA_LOG_INFO("%s: reserving ...\n", __func__);
 
@@ -5190,6 +5235,10 @@ bool llama_get_causal_attn(const llama_context * ctx) {
 
 void llama_synchronize(llama_context * ctx) {
     ctx->synchronize();
+}
+
+void llama_sched_release(llama_context * ctx) {
+    ctx->sched_release();
 }
 
 float * llama_get_logits(llama_context * ctx) {

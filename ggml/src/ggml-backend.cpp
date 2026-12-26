@@ -2669,6 +2669,13 @@ bool ggml_backend_sched_reserve(ggml_backend_sched_t sched, struct ggml_cgraph *
     return true;
 }
 
+void ggml_backend_sched_release(ggml_backend_sched_t sched) {
+    GGML_ASSERT(sched);
+    ggml_backend_sched_synchronize(sched);
+    ggml_backend_sched_reset(sched);
+    ggml_gallocr_release(sched->galloc);
+}
+
 ggml_backend_sched_t ggml_backend_sched_new_child(
         ggml_backend_sched_t parent,
         ggml_backend_t * backends,

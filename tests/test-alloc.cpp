@@ -1382,6 +1382,43 @@ static void test_sched_share_buffers() {
     GGML_ASSERT(backend.context->allocated_total() == 0);
 }
 
+// releasing frees the shared buffers, the schedulers keep sharing them after the next reserve
+static void test_sched_release() {
+    dummy_backend backend = dummy_backend_init(SIZE_MAX);
+    ggml_backend_t             backend_ptr = &backend.context->backend;
+    ggml_backend_buffer_type_t buft        = &backend.buffer_type;
+
+    ggml_backend_sched_ptr sched_a = make_sched(backend_ptr, buft);
+    ggml_backend_sched_ptr sched_b = make_child_sched(sched_a.get(), backend_ptr, buft);
+
+    auto [ctx_a, graph_a, ctx_a_ptr] = make_context();
+    make_scale_graph(ctx_a, graph_a, 64);
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched_a.get(), graph_a));
+    const size_t size_a = backend.context->allocated_total();
+
+    auto [ctx_b, graph_b, ctx_b_ptr] = make_context();
+    make_scale_graph(ctx_b, graph_b, 16);
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched_b.get(), graph_b));
+
+    ggml_backend_sched_release(sched_a.get());
+    ggml_backend_sched_release(sched_b.get()); // a second release is harmless
+    GGML_ASSERT(backend.context->allocated_total() == 0);
+    GGML_ASSERT(!ggml_backend_sched_can_reuse(sched_a.get()));
+    GGML_ASSERT(!ggml_backend_sched_can_reuse(sched_b.get()));
+
+    auto [ctx_c, graph_c, ctx_c_ptr] = make_context();
+    ggml_tensor * out_c = make_scale_graph(ctx_c, graph_c, 64);
+    GGML_ASSERT(ggml_backend_sched_reserve(sched_a.get(), graph_c));
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched_a.get(), graph_c));
+    GGML_ASSERT(backend.context->allocated_total() == size_a);
+
+    auto [ctx_d, graph_d, ctx_d_ptr] = make_context();
+    ggml_tensor * out_d = make_scale_graph(ctx_d, graph_d, 16);
+    GGML_ASSERT(ggml_backend_sched_alloc_graph(sched_b.get(), graph_d));
+    GGML_ASSERT(backend.context->allocated_total() == size_a);
+    GGML_ASSERT(out_c->buffer == out_d->buffer);
+}
+
 static void dummy_backend_buffer_reset(ggml_backend_buffer_t /*buffer*/) {}
 
 // when a reset of the buffer frees tensor state (e.g. extras), allocating a graph invalidates the graphs of the other schedulers
@@ -1474,6 +1511,7 @@ int main() {
     run("test_graph_optimize_scratch", test_graph_optimize_scratch);
     run("test_sched_grow_graph_size", test_sched_grow_graph_size);
     run("test_sched_share_buffers", test_sched_share_buffers);
+    run("test_sched_release", test_sched_release);
     run("test_sched_share_buffers_reset", test_sched_share_buffers_reset);
     run("test_sched_share_buffers_grow_fail", test_sched_share_buffers_grow_fail);
     run("test_buft_alloc_buffer_n_single_buffer", test_buft_alloc_buffer_n_single_buffer);
