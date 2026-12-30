@@ -7,7 +7,7 @@ on:
         description: Operating system to build for
         type: choice
         options: [windows, linux]
-        default: windows
+        default: linux
 
 jobs:
   windows:
@@ -58,8 +58,8 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
-          cmake --build build --target llama-server test-alloc test-moe-cache-ops
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DCMAKE_C_FLAGS="-march=znver3" -DCMAKE_CXX_FLAGS="-march=znver3" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DLLAMA_BUILD_TESTS=OFF -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
+          cmake --build build --target llama-server
 
       - name: Pack
         run: |
