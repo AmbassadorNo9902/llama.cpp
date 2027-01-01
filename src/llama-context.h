@@ -58,6 +58,10 @@ struct llama_context {
     //   - etc.
     void sched_reserve();
 
+    // free the compute buffers of this context and of those that share them,
+    // the next encode()/decode() reserves them again
+    void sched_release();
+
     void synchronize();
 
     const llama_model   & get_model()   const;
@@ -459,6 +463,9 @@ private:
 
     // the last result of resolve_act_type(), it is logged again only when it changes
     std::string act_type_msg;
+
+    // set by sched_release() until the next sched_reserve()
+    bool sched_released = false;
 
     // whether the reserve graph has a logits tensor, set in sched_reserve()
     // true until then, because the first output_reserve() runs before any graph is reserved

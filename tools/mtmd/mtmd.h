@@ -402,6 +402,11 @@ MTMD_API int32_t mtmd_batch_transfer_output(mtmd_batch * batch,
                                              int32_t n_tokens);
 
 
+// Re-point an already-encoded batch at another context of the same mmproj,
+// so that the context which encoded it can be freed.
+MTMD_API void mtmd_batch_set_ctx(mtmd_batch * batch, mtmd_context * ctx);
+
+
 // Set callback for all future logging events.
 // If this is not called, or NULL is supplied, everything is output on stderr.
 MTMD_API void mtmd_log_set(ggml_log_callback log_callback, void * user_data);

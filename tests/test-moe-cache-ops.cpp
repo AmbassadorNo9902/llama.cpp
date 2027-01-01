@@ -1027,6 +1027,12 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err, size_t
             kept = false;
         }
 
+        // lose the compute buffer and its banks: between two small steps, and before a large one
+        if (c == 3 || c == 5) {
+            llama_sched_release(ctx.get());
+            kept = false;
+        }
+
         // run a draft step between two small target steps that use the same experts
         if (c == 2 && !common_replay_last_token(draft.get(), 90, 0)) {
             err = "failed to decode draft";
@@ -1085,6 +1091,7 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err, size_t
             return TEST_FAIL;
         }
     }
+    llama_sched_release(ctx.get()); // destroy a released context
     return TEST_OK;
 }
 
@@ -1195,6 +1202,63 @@ static test_result test_host_large(ggml_backend_dev_t dev, std::string & err) {
 
     // the small batches read the slots that the large batches filled
     return decode(32, 4) && decode(64, 4) ? TEST_OK : TEST_FAIL;
+}
+
+static bool test_sched_release_shared() {
+    gguf_context_ptr meta = borrow_model_meta();
+    ggml_backend_dev_t cpu[] = { nullptr };
+    llama_model_params mp = llama_model_default_params();
+    mp.devices  = cpu;
+    mp.load_mtp = true;
+    llama_model_ptr model(llama_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
+    if (!model) {
+        return false;
+    }
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx    = 256;
+    cp.n_ubatch = 64;
+    llama_context_ptr ctx(llama_init_from_model(model.get(), cp));
+    llama_context_ptr ref(llama_init_from_model(model.get(), cp));
+    if (!ctx || !ref) {
+        return false;
+    }
+    cp.ctx_other = ctx.get();
+    llama_context_ptr draft(llama_init_from_model(model.get(), cp));
+    if (!draft) {
+        return false;
+    }
+
+    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+    int pos = 0;
+    for (int step = 0; step < 4; ++step) {
+        // release through the parent, then through the child
+        if (step > 0) {
+            llama_sched_release(step % 2 ? ctx.get() : draft.get());
+        }
+        const int n = step == 2 ? 1 : 40;
+        for (llama_context * cur : { ref.get(), ctx.get(), draft.get() }) {
+            common_batch batch(cur);
+            for (int i = 0; i < n; ++i) {
+                batch.add((pos + i) % n_vocab, pos + i, 0, true);
+            }
+            if (llama_process(cur, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+                return false;
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            const float * out = llama_get_logits_ith(ctx.get(), i);
+            const float * r   = llama_get_logits_ith(ref.get(), i);
+            for (int j = 0; j < n_vocab; ++j) {
+                if (!(std::fabs(out[j] - r[j]) <= 1e-3f*(1.0f + std::fabs(r[j])))) {
+                    return false;
+                }
+            }
+        }
+        pos += n;
+    }
+    llama_sched_release(draft.get()); // destroy released contexts
+    return true;
 }
 
 struct test_case {
@@ -1331,6 +1395,14 @@ int main(void) {
         if (n_skip > 0) {
             printf("  %d of %d not supported\n", n_skip, (int) tests.size());
         }
+    }
+
+    if (test_sched_release_shared()) {
+        printf("sched release with a shared draft context: OK\n");
+        n_ok++;
+    } else {
+        printf("sched release with a shared draft context: FAIL\n");
+        n_fail++;
     }
 
     llama_backend_free();
